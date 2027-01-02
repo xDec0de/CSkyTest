@@ -9,6 +9,7 @@
 #include <limits.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <ctype.h>
 #include <errno.h>
@@ -84,7 +85,7 @@ bool	cst_is_on_fork(void) {
 // Any process of the test can fail it, but only the test itself can pass
 void	cst_set_failed(void) {
 	if (cst_is_on_test())
-		*CST_OUTCOME = CST_FAILED;
+		__atomic_store_n(CST_OUTCOME, CST_FAILED, __ATOMIC_RELAXED); // Many threads can at once
 }
 
 /*
@@ -240,6 +241,19 @@ static pid_t cst_parent_of(const char *pid) {
 	return parent;
 }
 
+static void cst_signal_threads(int pid, int signum) {
+	char	path[64];
+
+	snprintf(path, sizeof(path), "/proc/%d/task", pid);
+	DIR *tasks = opendir(path);
+	if (tasks == NULL)
+		return;
+	for (struct dirent *entry = readdir(tasks); entry != NULL; entry = readdir(tasks))
+		if (isdigit((unsigned char) entry->d_name[0]))
+			syscall(SYS_tgkill, pid, atoi(entry->d_name), signum);
+	closedir(tasks);
+}
+
 static void cst_signal_children(int signum) {
 	DIR *proc = opendir("/proc");
 
@@ -247,7 +261,7 @@ static void cst_signal_children(int signum) {
 		return;
 	for (struct dirent *entry = readdir(proc); entry != NULL; entry = readdir(proc))
 		if (isdigit((unsigned char) entry->d_name[0]) && cst_parent_of(entry->d_name) == getpid())
-			kill(atoi(entry->d_name), signum);
+			cst_signal_threads(atoi(entry->d_name), signum);
 	closedir(proc);
 }
 
