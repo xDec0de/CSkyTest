@@ -19,7 +19,7 @@
  */
 
 void	cst_init_sighandler(void);
-void	cst_print_crashes(void);
+void	cst_print_crashes(bool timed_out);
 
 /*
  - cst_memcheck.c
@@ -252,7 +252,7 @@ static void cst_signal_children(int signum) {
 }
 
 // Killing a process leaves its children to this one, so it goes on until there are none.
-// SIGVTALRM lets them write what they printed, SIGKILL is for those that don't answer
+// SIGVTALRM lets them tell where they were, SIGKILL is for those that don't answer
 static void cst_kill_children(void) {
 	size_t	start = cst_now_ms();
 	size_t	elapsed = 0;
@@ -289,14 +289,15 @@ static bool cst_watch_test(const cst_test *test) {
 		if ((cst_now_ms() - start) >= (size_t) test->timeout) {
 			bool finished = *CST_OUTCOME == CST_PASSED;
 			cst_kill_children();
-			cst_print_crashes();
 			printf(CST_BRED"❌ %s "CST_GRAY"-"CST_RED" Timed out (%ld ms)%s\n"CST_RES, test->name, test->timeout,
 				finished ? " waiting for its child processes" : "");
+			fflush(stdout);
+			cst_print_crashes(true);
 			return false;
 		}
 		usleep(50);
 	}
-	cst_print_crashes();
+	cst_print_crashes(false);
 	return cst_test_passed(test, status);
 }
 

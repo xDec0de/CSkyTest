@@ -53,15 +53,19 @@ static cst_crash *new_crash(void) {
 	return NULL;
 }
 
-void cst_print_crashes(void) {
+void cst_print_crashes(bool timed_out) {
 	if (g_crashes == NULL)
 		return;
 	for (int i = 0; i < CST_MAX_CRASHES; i++) {
 		cst_crash *crash = &g_crashes[i];
 		if (__atomic_load_n(&crash->state, __ATOMIC_ACQUIRE) != CST_CRASH_READY)
 			continue;
-		fprintf(stderr, CST_BRED"💥 %s "CST_GRAY"-"CST_RED" Crashed with signal %i (%s)%s\n"CST_RES,
-			crash->name, crash->signum, strsignal(crash->signum), crash->on_fork ? " on a child process" : "");
+		if (timed_out && crash->signum == SIGVTALRM) { // Not a crash, it was told to stop
+			if (crash->has_backtrace)
+				fprintf(stderr, CST_RED"  %s was at"CST_GRAY":"CST_RES"\n", crash->on_fork ? "Child process" : "Test");
+		} else
+			fprintf(stderr, CST_BRED"💥 %s "CST_GRAY"-"CST_RED" Crashed with signal %i (%s)%s\n"CST_RES,
+				crash->name, crash->signum, strsignal(crash->signum), crash->on_fork ? " on a child process" : "");
 		if (crash->has_backtrace)
 			cst_bt_print(crash->frames, crash->size);
 		__atomic_store_n(&crash->state, CST_CRASH_FREE, __ATOMIC_RELEASE);
@@ -96,11 +100,6 @@ static void write_pending_stdout(void) {
 	stdout->_IO_write_ptr = stdout->_IO_write_base; // Valgrind would write it again
 }
 
-static void on_timeout(int signum) {
-	write_pending_stdout();
-	die_from(signum);
-}
-
 // Only async-signal-safe functions here, anything else could hang
 static void on_crash(int signum) {
 	cst_crash *crash = new_crash();
@@ -121,7 +120,7 @@ static void on_crash(int signum) {
 	if (CST_DO_BACKTRACE)
 		crash->size = cst_bt_capture(crash->frames, 3, true); // Itself, this handler and the signal's frame
 	if (!cst_is_on_test()) // A hook crashed, there is no one else to print it
-		cst_print_crashes();
+		cst_print_crashes(false);
 	_exit(EXIT_FAILURE);
 }
 
@@ -162,7 +161,7 @@ void cst_init_sighandler(void) {
 	handle(SIGILL,  on_crash);
 	handle(SIGSEGV, on_crash);
 	handle(SIGBUS,  on_crash);
-	handle(SIGVTALRM, on_timeout);
+	handle(SIGVTALRM, on_crash); // Sent on a timeout, to know where the test was
 	// Interruptions / terminations
 	handle(SIGINT,  on_terminate);
 	handle(SIGTERM, on_terminate);
